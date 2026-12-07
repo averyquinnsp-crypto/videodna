@@ -264,12 +264,15 @@ class TestEndToEndV202(unittest.TestCase):
             self.skipTest(f"U2 video missing: {U2}")
         out = self.tmp / "u2"
         bp = _analyze(U2, out)
-        # U2 verdict must stay assertive (conf 0.78) — v2.0.4 shows the
-        # mean-softmax mix instead of the old winner-take-all "100%".
+        # U2 verdict must stay assertive — v2.0.5 shows the mean-softmax
+        # mix instead of the old winner-take-all "100%". The 7th category
+        # (hybrid) dilutes the mix: code_motion 79% -> 76%, 3d_render
+        # 7% -> 6%, hybrid 3% (U2's shots never fire the hybrid rule —
+        # their noise is ~0 — the 3% is softmax residue, not a call).
         self.assertEqual(
             bp["forensics"]["verdict_summary"],
-            "code_motion 79% + 3d_render 7% + static_zoom 4% + screen_rec 4% "
-            "+ live 3% + ai_video 3%",
+            "code_motion 76% + 3d_render 6% + static_zoom 4% + screen_rec 4% "
+            "+ live 3% + ai_video 3% + hybrid 3%",
         )
         self.assertEqual(bp["shots"]["shot_count"], 4)
         self.assertEqual(len(bp["remake_plan"]["shot_cards"]), 4)
@@ -307,7 +310,8 @@ class TestEndToEndV202(unittest.TestCase):
         # U1 0.88, test.mp4 0.72, M3 0.71, multi.mp4 0.59 (baseline confidences):
         # v2.0.4 shows the duration-weighted mean-softmax mix instead of the
         # old winner-take-all "code_motion 100%". Confidences and the
-        # assertive (non-uncertain) wording are unchanged.
+        # assertive (non-uncertain) wording are unchanged. v2.0.5: the 7th
+        # category (hybrid) dilutes M3's mix to code_motion 68% (was 70%).
         missing = [n for n, p in (("u1", U1), ("test", TEST_MP4), ("m3", M3_MP4),
                                    ("multi", MULTI_MP4)) if not p.exists()]
         if missing:
@@ -317,8 +321,8 @@ class TestEndToEndV202(unittest.TestCase):
                   "+ 3d_render 1% + static_zoom 1%",
             "test": "code_motion 71% + static_zoom 14% + screen_rec 8% "
                     "+ live 2% + ai_video 2% + 3d_render 2%",
-            "m3": "code_motion 70% + static_zoom 11% + screen_rec 11% "
-                  "+ live 3% + ai_video 3% + 3d_render 3%",
+            "m3": "code_motion 68% + static_zoom 10% + screen_rec 10% "
+                  "+ live 3% + ai_video 3% + 3d_render 3% + hybrid 3%",
             "multi": "code_motion 62% + static_zoom 24% + live 4% + ai_video 4% "
                      "+ 3d_render 4% + screen_rec 4%",
         }

@@ -94,6 +94,72 @@ def _estimate_bpm(samples: np.ndarray, sr: int) -> tuple[float | None, float]:
     return bpm, round(min(1.0, peak_val), 2)
 
 
+def _classify_from_features(
+    speech_e: float,
+    bass_e: float,
+    low_energy_frac: float,
+    dead_air_ratio: float,
+    bpm_conf: float,
+) -> str:
+    """Pure branch logic of the audio classifier, on measured features.
+
+    Kept separate from feature extraction so the decision table is directly
+    testable on recorded feature vectors (see tests/test_v205_audio.py) —
+    the v2.0.4 ground-truth videos' audio files are not fixtures in this
+    repo, so their vectors are the test inputs.
+    """
+    # Branch 1 (v2.0.3): clean speech — high speech band, little bass,
+    # some pause structure.
+    if speech_e >= 0.55 and bass_e < 0.22 and (low_energy_frac >= 0.05 or dead_air_ratio >= 0.05):
+        return "speech_only"
+    # v2.0.5 branch 1b — PAUSE-FIRST: test pause structure BEFORE the
+    # bass/music branches. Three known narrations missed the old gates by
+    # hairline margins and fell through to music/ambient:
+    #   Body Count 30s: speech 0.477, bass 0.293, pause 0.546 — branch 1
+    #     fails on bass, branch 2's pause<0.12 test fails, then bass>=0.25
+    #     fired music_only. Its pause ratio (0.546) is overwhelming speech
+    #     evidence the old order never consulted.
+    #   Pachinko: speech 0.449, bass 0.169, pause 0.131 — misses branch 2's
+    #     speech>=0.45 gate by 0.001 and branch 3's speech>=0.48 gate.
+    #   Prison: speech 0.545, bass 0.244, pause 0.193 — misses branch 1's
+    #     speech>=0.55 gate by 0.005.
+    # The pause gate is the separator, not speech_e: the v2.0.3 music sample
+    # U4 has speech_e 0.572 (HIGHER than all three narrations) but pause
+    # 0.005, so it still fails this branch by 0.115. Do NOT just lower
+    # speech_e — U4 would flip. Margins on the new gates are thin for
+    # pachinko (speech +0.009, pause +0.011) — see tests/test_v205_audio.py.
+    # speech_plus_bgm (not speech_only) is the return here: the branch
+    # fires on tracks with strong low-frequency/beat presence as well as
+    # on clean narration, and the classifier has no separate music-bed
+    # detector — the label means "speech with low-frequency content",
+    # which overclaims a music bed on narration-led tracks (Body Count's
+    # track is narration-only per the project record). A true music-bed
+    # detector is future work; the honest fix for v2.0.5 is that all three
+    # now read a speech class instead of music/ambient.
+    # Placement matters: AFTER branch 1, so speech1 (branch 1) and click
+    # trains (branch 1 -> speech_only, BPM suppressed) are unchanged.
+    if speech_e >= 0.44 and low_energy_frac >= 0.12:
+        return "speech_plus_bgm"
+    if (bass_e >= 0.22 or bpm_conf >= 0.25) and low_energy_frac < 0.12:
+        if speech_e >= 0.45:
+            return "speech_plus_bgm"
+        return "music_only"
+    if speech_e >= 0.48 and bpm_conf >= 0.15:
+        # Voice-activity / pause-structure gate (v2.0.2): real speech
+        # pauses between syllables and phrases, so it shows low-energy
+        # frames or dead air. Continuous music has neither — U4 (music,
+        # no speech) measured pause ratio 0.005 and dead air 0.0 yet
+        # fired this branch (speech_e 0.572, bpm_conf 0.19) and was
+        # called speech_plus_bgm. Require some pause structure before
+        # calling a track speech; without it the track falls through to
+        # music_only / ambient_or_sfx below.
+        if low_energy_frac >= 0.05 or dead_air_ratio >= 0.02:
+            return "speech_plus_bgm"
+    if bass_e >= 0.25:
+        return "music_only"
+    return "ambient_or_sfx"
+
+
 def _classify_audio_content(
     samples: np.ndarray,
     sr: int,
@@ -155,26 +221,9 @@ def _classify_audio_content(
     # speech_e, is the separator. Re-validate 0.05 on more real
     # samples before shipping — only one real-speech and one
     # real-music sample exist so far.
-    if speech_e >= 0.55 and bass_e < 0.22 and (low_energy_frac >= 0.05 or dead_air_ratio >= 0.05):
-        return "speech_only", feats
-    if (bass_e >= 0.22 or bpm_conf >= 0.25) and low_energy_frac < 0.12:
-        if speech_e >= 0.45:
-            return "speech_plus_bgm", feats
-        return "music_only", feats
-    if speech_e >= 0.48 and bpm_conf >= 0.15:
-        # Voice-activity / pause-structure gate (v2.0.2): real speech
-        # pauses between syllables and phrases, so it shows low-energy
-        # frames or dead air. Continuous music has neither — U4 (music,
-        # no speech) measured pause ratio 0.005 and dead air 0.0 yet
-        # fired this branch (speech_e 0.572, bpm_conf 0.19) and was
-        # called speech_plus_bgm. Require some pause structure before
-        # calling a track speech; without it the track falls through to
-        # music_only / ambient_or_sfx below.
-        if low_energy_frac >= 0.05 or dead_air_ratio >= 0.02:
-            return "speech_plus_bgm", feats
-    if bass_e >= 0.25:
-        return "music_only", feats
-    return "ambient_or_sfx", feats
+    # v2.0.5: the branch logic lives in _classify_from_features (above)
+    # so the decision table is unit-testable on recorded vectors.
+    return _classify_from_features(speech_e, bass_e, low_energy_frac, dead_air_ratio, bpm_conf), feats
 
 
 def analyze_audio(

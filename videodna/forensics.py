@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-CATEGORIES = ("live", "ai_video", "3d_render", "code_motion", "screen_rec", "static_zoom")
+CATEGORIES = ("live", "ai_video", "3d_render", "code_motion", "screen_rec", "static_zoom", "hybrid")
 
 # v2.0.2: a production call is only asserted when the duration-weighted
 # overall confidence reaches this threshold. Below it the verdict must say
@@ -216,6 +216,21 @@ def _color_entropy(frame_rgb: np.ndarray) -> float:
     return float(ent / 12.0)  # normalized 0..1
 
 
+def _top8_color_coverage(frame_rgb: np.ndarray) -> float:
+    """Share of pixels covered by the 8 most common 4-bit-quantized colors.
+
+    Same 4096-bin histogram as _color_entropy. A flat vector/template look
+    concentrates in a few colors (Body Count shots: 0.54-0.86); a shaded
+    3D set or painterly frame spreads across many (prison: 0.29-0.67).
+    Used by the v2.0.5 hybrid rule to keep flat-vector code_motion out.
+    """
+    q = (frame_rgb.astype(np.int32) >> 4)
+    bins = (q[..., 0] << 8) | (q[..., 1] << 4) | q[..., 2]
+    counts = np.bincount(bins.ravel(), minlength=4096)
+    total = float(counts.sum()) or 1.0
+    return float(np.sum(np.sort(counts)[-8:]) / total)
+
+
 def _phase_shift(f1: np.ndarray, f2: np.ndarray) -> tuple[int, int, float, float]:
     """True global translation between two luma frames via FFT phase correlation.
 
@@ -396,7 +411,7 @@ def _score_shot_metrics(
     metrics: dict[str, Any],
     probe: dict[str, Any],
 ) -> tuple[dict[str, float], str, float, list[str]]:
-    """Map physical forensic metrics to soft probabilities across 6 production classes."""
+    """Map physical forensic metrics to soft probabilities across 7 production classes."""
     noise = metrics["sensor_noise"]
     flat = metrics["flat_region_ratio"]
     ent = metrics["color_entropy"]
@@ -405,6 +420,10 @@ def _score_shot_metrics(
     mean_diff = metrics["mean_frame_diff"]
     coherence = metrics["planar_coherence"]
     high_contrast_bw = metrics["extreme_bw_ratio"]
+    # top8_color_coverage is new in v2.0.5; hand-built metric dicts (unit
+    # tests) omit it — default 1.0 fails the hybrid rule closed, so a shot
+    # is never called hybrid on missing evidence.
+    top8 = float(metrics.get("top8_color_coverage", 1.0))
 
     # Base logits (start neutral)
     scores: dict[str, float] = {k: 0.15 for k in CATEGORIES}
@@ -448,6 +467,45 @@ def _score_shot_metrics(
         scores["3d_render"] += 1.2
         scores["ai_video"] += 0.8
         evidence.append(f"Ultra-clean noise floor ({noise:.2f}) with smooth shaded gradients — typical of 3D CGI render or AI video generation.")
+
+    # 3b. HYBRID 3D set + flat 2D characters (v2.0.5) — a textured,
+    # gradient-shaded 3D set (moderate entropy, real flat area, textured
+    # noise floor) carrying hard-outlined flat 2D characters (high
+    # rectilinear edges, colour NOT concentrated in a few flat fills).
+    # Measured (160x90 mid-frames, per shot):
+    #   prison-tunnel (known hybrid): 19/24 shots fire, 79% of duration.
+    #     rect 0.59-0.92, ent 0.38-0.54, flat 0.09-0.40, noise 1.48-4.80,
+    #     top8 0.29-0.67.
+    #   Body Count (code_motion): 0/5 fire — rect 0.60-0.66 (below the
+    #     0.65 line on 4/5 shots) and top8 0.54-0.86 (above 0.70 on the
+    #     shots whose rect clears it).
+    #   U2 (code_motion): 0/10 frames fire (noise 0.0-1.14, below the 1.0
+    #     floor; M3 likewise 0.0). The noise floor is what keeps
+    #     ultra-clean vector templates out — a textured 3D set measures
+    #     1.48+; a flat template measures ~0.
+    #   Pachinko (2D animation): 1/16 shots fire (6% of duration).
+    #   Verified live footage: 0% on 5 of 6 videos, 5% of frames on one
+    #     cinematic film clip (its mid-frames matter, not the frame rate).
+    # KNOWN FALSE-POSITIVE PROFILE (measured, not assumed): the rule also
+    # fires on ~49% of frames of a pure-3D warehouse render, ~28% of a
+    # pure-2D stick animation and ~26% of a cinematic film clip (1fps
+    # frame rates). Global frame statistics cannot distinguish "3D set +
+    # 2D characters" from "3D render with hard edges" — the characters
+    # are too small a fraction of the frame to move the statistics, and
+    # a flat-shaded 3D face looks exactly like a flat 2D fill. So a pure
+    # 3D video whose shots otherwise fire no rule can read hybrid; the
+    # label is a best-effort heuristic, not a verified detector, and the
+    # per-shot cards + "uncertain" qualifier stay the ground truth. A
+    # spatial (segmentation-based) character detector would be needed to
+    # close this — see CHANGELOG v2.0.5 Known remaining work.
+    if (rect_edge >= 0.65 and ent < 0.55 and flat >= 0.15
+            and 1.0 <= noise < 3.5 and top8 <= 0.70):
+        scores["hybrid"] += 1.6
+        evidence.append(
+            f"Hybrid signature: hard 2D outlines ({int(rect_edge*100)}% rectilinear) "
+            f"over a textured 3D-shaded set (entropy {ent:.2f}, flat {int(flat*100)}%, "
+            f"noise {noise:.2f}, top-8 colours {int(top8*100)}%) — 3D set + flat 2D characters."
+        )
 
     # 4. Static / Ken Burns / 2D Planar Slide
     if mean_diff < 1.0:
@@ -541,6 +599,7 @@ def run_shot_forensics(
 
         extreme_bw = float(np.mean((mid_luma < 10.0) | (mid_luma > 245.0)))
         ent = _color_entropy(mid_rgb)
+        top8 = _top8_color_coverage(mid_rgb)
 
         diffs = []
         coherences = []
@@ -569,6 +628,7 @@ def run_shot_forensics(
             "rectilinear_edge_ratio": round(rect_ratio, 3),
             "extreme_bw_ratio": round(extreme_bw, 3),
             "color_entropy": round(ent, 3),
+            "top8_color_coverage": round(top8, 3),
             "mean_frame_diff": round(mean_diff, 2),
             "duplicate_frame_ratio": round(dup_ratio, 3),
             "planar_coherence": round(planar_coh, 3),
@@ -641,6 +701,7 @@ def fuse_review_probabilities(
         "code_motion": "code_motion",
         "screen_rec": "screen_rec",
         "static_zoom": "static_zoom",
+        "hybrid": "hybrid",
     }
 
     fused_shots = []

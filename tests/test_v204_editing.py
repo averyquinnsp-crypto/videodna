@@ -44,7 +44,7 @@ SPEECH2 = Path(os.environ.get(
     "1bca5c0726abc4858464ccfa44feb0edba39b2e5c835280f6d4b5448bf22deea.mp4",
 ))
 
-CATS = ("live", "ai_video", "3d_render", "code_motion", "screen_rec", "static_zoom")
+CATS = ("live", "ai_video", "3d_render", "code_motion", "screen_rec", "static_zoom", "hybrid")
 
 
 def _probs(top: str, top_p: float = 0.6) -> dict[str, float]:
@@ -110,7 +110,7 @@ class TestAggregateMix(unittest.TestCase):
     """Item 2: mean-softmax mix preserves minority mass and never shows
     "unknown" as a production method."""
 
-    def test_all_six_labels_present_and_sums_to_100(self):
+    def test_all_seven_labels_present_and_sums_to_100(self):
         from videodna.forensics import aggregate_mix
         mix = aggregate_mix([
             {"duration": 10.0, "probs": _probs("live", 0.6), "confidence": 0.7},
@@ -146,7 +146,8 @@ class TestAggregateMix(unittest.TestCase):
     def test_runner_up_helper(self):
         from videodna.forensics import _runner_up
         label, prob = _runner_up(_probs("live", 0.6), "live")
-        self.assertEqual(prob, 0.08)
+        # 7 categories: the rest share (1 - 0.6) / 6 = 0.067.
+        self.assertEqual(prob, 0.067)
         self.assertIn(label, CATS)
         self.assertNotEqual(label, "live")
         self.assertEqual(_runner_up({}, "live"), (None, 0.0))
@@ -813,7 +814,7 @@ class TestEndToEndV204Items346(unittest.TestCase):
         self.assertEqual(bp["shots"]["shot_count"], 3)
         self.assertEqual(bp["audio"]["audio_type"], "silent_no_audio")
         self.assertEqual(bp["diagnostics"]["overall_retention_score"], 8.2)
-        self.assertIn("code_motion 70%", bp["forensics"]["verdict_summary"])
+        self.assertIn("code_motion 68%", bp["forensics"]["verdict_summary"])
         # Item 3: subtypes on the shot dicts + rhythm list.
         subs = [s.get("transition_subtype") for s in bp["shots"]["shots"]]
         self.assertEqual(subs, [None, "dissolve", "slide_wipe"])

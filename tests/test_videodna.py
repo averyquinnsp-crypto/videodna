@@ -344,7 +344,8 @@ class TestVideoDNAv201Regressions(unittest.TestCase):
         )
 
     def test_forensics_tie_is_unknown_not_live(self) -> None:
-        # v2.0 bug: when no forensic rule fires, all 6 classes tie at 1/6
+        # v2.0 bug: when no forensic rule fires, all 7 classes tie at 1/7
+        # (v2.0.5 added the hybrid category).
         # and max() silently picks the first label ("live") — a pure
         # dict-order artifact. A tie must be "unknown".
         from videodna.forensics import _score_shot_metrics
@@ -363,7 +364,7 @@ class TestVideoDNAv201Regressions(unittest.TestCase):
         )
         self.assertEqual(top_label, "unknown")
         self.assertLess(conf, 0.65)
-        self.assertTrue(all(abs(p - 1 / 6) < 0.01 for p in probs.values()))
+        self.assertTrue(all(abs(p - 1 / 7) < 0.01 for p in probs.values()))
 
     def test_trailing_silence_counted_to_eof(self) -> None:
         # v1.1.0 fix dropped in v2.0: silencedetect emits silence_start

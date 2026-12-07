@@ -111,6 +111,12 @@ MODEL_CAPABILITIES: dict[str, dict[str, Any]] = {
         "cost_tier": "free_local",
         "strategy": "Generate high-res still images once, then animate smooth scale/pan/parallax curves in code.",
     },
+    "hybrid": {
+        "recommended_tool": "Blender / Three.js 3D set + HyperFrames 2D characters",
+        "max_batch_sec": 10.0,
+        "cost_tier": "free_or_ai",
+        "strategy": "Render the 3D set once (Blender/Three.js) as stills, then composite flat 2D characters + kinetic captions on top in HyperFrames with parallax — never re-render the set per shot.",
+    },
     "unknown": {
         "recommended_tool": "Visual review first — classify the shot, then route it",
         "max_batch_sec": 8.0,
